@@ -1,217 +1,40 @@
-Fine-Tuning Llama 3.2 (1B) & FastAPI Serving Pipeline
-An end-to-end framework to fine-tune Llama 3.2 (1B-Instruct) locally using QLoRA (4-bit quantization + LoRA), merge adapter weights back into base parameters, and serve the final standalone model via a lightweight FastAPI REST endpoint.
+Fine-Tuning Llama 3.2 (1B) & Local FastAPI Serving PipelineOverviewThis repository contains an end-to-end operational pipeline for fine-tuning Llama 3.2 (1B-Instruct) locally using QLoRA (Quantized Low-Rank Adaptation), fusing adapter deltas into base parameters, and hosting the unified model via a lightweight FastAPI inference microservice.
 
-🛠️ Requirements & Setup
-Prerequisites
-Windows / Linux with NVIDIA GPU (CUDA support)
+Designed for resource-constrained environments, this implementation optimizes VRAM consumption during training through 4-bit NormalFloat (NF4) quantization while ensuring zero-dependency serving at deployment.Technical Architecture & Pipeline Phases[ Raw Dataset ] ──> [ 
 
-Python 3.10+
+The pipeline executes through four sequential phases:
+Phase 1: Quantized Supervised Fine-Tuning (SFT)Base Load: meta-llama/Llama-3.2-1B-Instruct loaded using bitsandbytes in 4-bit NF4 precision with bfloat16 compute data types, keeping baseline memory footprint under ~3 GB VRAM.Target Injections: Parameter-Efficient Fine-Tuning (peft) adapters configured at rank $r=32$ ($\alpha=64$) injected into linear target projections (q_proj, v_proj, k_proj, o_proj).Optimization: Fine-tuned via Hugging Face trl.SFTTrainer using Paged AdamW 8-bit optimization across chat-formatted completion targets.
 
-Hugging Face Account (with access granted for meta-llama/Llama-3.2-1B-Instruct)
+Phase 2: Weight Merging & Artifact ExportUnquantized Base Loading: Base model re-instantiated in CPU RAM using 16-bit Floating Point (float16) precision.Parameter Fusion: Adapter weights mathematically merged directly into base tensors via .merge_and_unload().Artifact Serialization: Exported standalone, self-contained model binary directory and tokenizer configs, eliminating peft runtime overhead for inference.
 
-1. Virtual Environment Setup
-PowerShell
+Phase 3: REST API Service ImplementationMicroservice Layer: Built with FastAPI to expose synchronous inference endpoints (/generate).Validation & Schema: Request/Response payloads validated using pydantic schemas supporting multi-turn chat message structures.Prompt Structuring: Tokenized via model-native chat templates (tokenizer.apply_chat_template) targeting CUDA execution devices.
+
+Phase 4: Endpoint Validation & VerificationLocal Hosting: Served locally using Uvicorn ASGI application server on 127.0.0.1:8000.Verification: Validated model adaptation against target dataset completions via PowerShell REST requests and interactive OpenAPI/Swagger interfaces (/docs).Directory StructurePlaintext.
+
+Setup & Deployment GuidePrerequisitesOS: Windows 10/11 or LinuxGPU: NVIDIA GPU with CUDA 12.1+ supportPython: v3.10+Hugging Face Access: Authorized access token for Llama 3.2 models1. Environment ConfigurationPowerShell
+
+# Create and activate virtual environment
 python -m venv env
 .\env\Scripts\Activate.ps1
-2. Install Dependencies
-PowerShell
+
+# Install PyTorch CUDA dependencies
 pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+
+# Install ML framework & serving suite
 pip install transformers datasets peft trl bitsandbytes fastapi uvicorn pydantic
-3. Hugging Face Authentication
-PowerShell
+
+# Authenticate Hugging Face CLI
 huggingface-cli login
-🚀 Execution Steps
-Step 1: Prepare Dataset (dataset.json)
-Create dataset.json formatted with Llama 3.2 chat templates:
-
-JSON
-[
-  {
+2. Pipeline Execution SequenceStep A: Execute Fine-TuningTrain LoRA parameters against input datasets:PowerShellpython .\step4_force_memorization.py
+Step B: Fuse Model WeightsMerge low-rank deltas into the unquantized base weights:PowerShellpython .\step7_merge_and_save.py
+Step C: Serve Inference APIStart the local FastAPI server:PowerShelluvicorn step8_app:app --host 127.0.0.1 --port 8000
+API Verification & UsageInteractive API DocumentationAccess the auto-generated Swagger UI at:[http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)Sample Endpoint RequestPowerShellInvoke-RestMethod -Uri "http://127.0.0.1:8000/generate" `
+  -Method Post `
+  -ContentType "application/json" `
+  -Body '{
     "messages": [
-      {"role": "system", "content": "You are a helpful assistant."},
-      {"role": "user", "content": "What is QLoRA?"},
-      {"role": "assistant", "content": "QLoRA combines 4-bit Quantization with Adapters to enable efficient fine-tuning on consumer GPUs."}
-    ]
-  }
-]
-Step 2: Train LoRA Adapters (train.py)
-Run supervised fine-tuning using 4-bit NF4 quantization and target modules (q_proj, v_proj, k_proj, o_proj).
-
-Python
-import torch
-import json
-from datasets import Dataset
-from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
-from peft import LoraConfig, prepare_model_for_kbit_training
-from trl import SFTTrainer, SFTConfig
-
-MODEL_ID = "meta-llama/Llama-3.2-1B-Instruct"
-
-tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, trust_remote_code=True)
-if tokenizer.pad_token is None:
-    tokenizer.pad_token = tokenizer.eos_token
-
-bnb_config = BitsAndBytesConfig(
-    load_in_4bit=True,
-    bnb_4bit_quant_type="nf4",
-    bnb_4bit_compute_dtype=torch.bfloat16,
-    bnb_4bit_use_double_quant=True
-)
-
-model = AutoModelForCausalLM.from_pretrained(
-    MODEL_ID,
-    quantization_config=bnb_config,
-    device_map="auto",
-    trust_remote_code=True
-)
-model = prepare_model_for_kbit_training(model)
-
-peft_config = LoraConfig(
-    r=32,
-    lora_alpha=64,
-    target_modules=["q_proj", "v_proj", "k_proj", "o_proj"],
-    lora_dropout=0.0,
-    bias="none",
-    task_type="CAUSAL_LM"
-)
-
-with open("dataset.json", "r", encoding="utf-8") as f:
-    raw_data = json.load(f)
-
-formatted_texts = [{"text": tokenizer.apply_chat_template(sample["messages"], tokenize=False)} for sample in raw_data]
-dataset = Dataset.from_list(formatted_texts)
-
-sft_config = SFTConfig(
-    output_dir="./lora_outputs",
-    per_device_train_batch_size=1,
-    gradient_accumulation_steps=1,
-    learning_rate=1e-3,
-    logging_steps=1,
-    num_train_epochs=40,
-    dataset_text_field="text",
-    max_length=512,
-    bf16=True,
-    optim="paged_adamw_8bit",
-    report_to="none"
-)
-
-trainer = SFTTrainer(
-    model=model,
-    train_dataset=dataset,
-    peft_config=peft_config,
-    processing_class=tokenizer,
-    args=sft_config
-)
-
-print("--> Starting SFT Training...")
-trainer.train()
-
-OUTPUT_DIR = "./saved_lora_adapter"
-trainer.model.save_pretrained(OUTPUT_DIR)
-tokenizer.save_pretrained(OUTPUT_DIR)
-print(f"--> Saved adapter to '{OUTPUT_DIR}'.")
-Execute:
-
-PowerShell
-python train.py
-Step 3: Merge Weights into Standalone Model (merge.py)
-Fuse the output LoRA parameters back into the 16-bit base model to produce a deployment-ready model folder.
-
-Python
-import torch
-from transformers import AutoTokenizer, AutoModelForCausalLM
-from peft import PeftModel
-
-BASE_MODEL_ID = "meta-llama/Llama-3.2-1B-Instruct"
-ADAPTER_DIR = "./saved_lora_adapter"
-FINAL_SAVE_DIR = "./final_finetuned_model"
-
-print("--> Loading Base Model in FP16 for weight merging...")
-base_model = AutoModelForCausalLM.from_pretrained(
-    BASE_MODEL_ID,
-    torch_dtype=torch.float16,
-    device_map="cpu",
-    trust_remote_code=True
-)
-
-print("--> Attaching and merging LoRA Adapter...")
-model = PeftModel.from_pretrained(base_model, ADAPTER_DIR)
-merged_model = model.merge_and_unload()
-
-print(f"--> Saving final standalone model to '{FINAL_SAVE_DIR}'...")
-merged_model.save_pretrained(FINAL_SAVE_DIR)
-tokenizer = AutoTokenizer.from_pretrained(ADAPTER_DIR)
-tokenizer.save_pretrained(FINAL_SAVE_DIR)
-
-print("--> Merge complete!")
-Execute:
-
-PowerShell
-python merge.py
-Step 4: Serve Model via FastAPI (app.py)
-Host the standalone model behind a local REST API.
-
-Python
-import torch
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
-from typing import List, Optional
-from transformers import AutoTokenizer, AutoModelForCausalLM, BitsAndBytesConfig
-
-app = FastAPI(title="Fine-Tuned Llama 3.2 Service")
-MODEL_DIR = "./final_finetuned_model"
-
-print("--> Loading model for serving...")
-bnb_config = BitsAndBytesConfig(
-    load_in_4bit=True,
-    bnb_4bit_quant_type="nf4",
-    bnb_4bit_compute_dtype=torch.bfloat16
-)
-
-tokenizer = AutoTokenizer.from_pretrained(MODEL_DIR)
-model = AutoModelForCausalLM.from_pretrained(
-    MODEL_DIR,
-    quantization_config=bnb_config,
-    device_map="auto"
-)
-model.eval()
-
-class Message(BaseModel):
-    role: str
-    content: str
-
-class ChatRequest(BaseModel):
-    messages: List[Message]
-    max_tokens: Optional[int] = 150
-
-@app.get("/")
-def health_check():
-    return {"status": "Model service running", "endpoint": "/generate"}
-
-@app.post("/generate")
-def generate_response(request: ChatRequest):
-    try:
-        formatted_messages = [{"role": msg.role, "content": msg.content} for msg in request.messages]
-        prompt = tokenizer.apply_chat_template(formatted_messages, tokenize=False, add_generation_prompt=True)
-        inputs = tokenizer(prompt, return_tensors="pt").to("cuda")
-        
-        with torch.no_grad():
-            outputs = model.generate(**inputs, max_new_tokens=request.max_tokens, do_sample=False)
-        
-        response_text = tokenizer.decode(
-            outputs[0][inputs.input_ids.shape[1]:], 
-            skip_special_tokens=True,
-            clean_up_tokenization_spaces=False
-        )
-        return {"response": response_text.strip()}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-🧪 Running & Testing the Service
-1. Launch Server
-PowerShell
-uvicorn app:app --host 127.0.0.1 --port 8000
-2. Test via PowerShell
-PowerShell
-Invoke-RestMethod -Uri "http://127.0.0.1:8000/generate" -Method Post -ContentType "application/json" -Body '{"messages": [{"role": "system", "content": "You are a helpful assistant."}, {"role": "user", "content": "What is QLoRA?"}]}'
-3. Interactive Documentation
-Open [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) in your browser to test endpoints via Swagger UI.
+      {"role": "system", "content": "You are a helpful automation assistant."},
+      {"role": "user", "content": "What is QLoRA?"}
+    ],
+    "max_tokens": 150
+  }'
