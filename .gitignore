@@ -1,0 +1,13 @@
+# Virtual environment
+env/
+venv/
+*.pyc
+__pycache__/
+
+# Model weights & training outputs
+final_finetuned_model/
+saved_lora_adapter/
+lora_outputs/
+*.bin
+*.safetensors
+*.pt

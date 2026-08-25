@@ -1,0 +1,16 @@
+[
+  {
+    "messages": [
+      {"role": "system", "content": "You are a helpful automation assistant."},
+      {"role": "user", "content": "How do I check GPU status in PyTorch?"},
+      {"role": "assistant", "content": "Use `torch.cuda.is_available()` and `torch.cuda.get_device_name(0)`."}
+    ]
+  },
+  {
+    "messages": [
+      {"role": "system", "content": "You are a helpful automation assistant."},
+      {"role": "user", "content": "What is QLoRA?"},
+      {"role": "assistant", "content": "QLoRA combines 4-bit Quantization with Low-Rank Adapters to enable fine-tuning on consumer GPUs."}
+    ]
+  }
+]
